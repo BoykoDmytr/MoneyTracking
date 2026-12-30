@@ -2,6 +2,8 @@ package ua.moneytracking
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.app.DatePickerDialog
+import android.content.DialogInterface
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Surface
@@ -20,6 +22,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.time.YearMonth
+import java.time.LocalDate
+import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], qualifiers = "w360dp-h640dp")
@@ -112,6 +116,36 @@ class CurrencyUiTest {
         compose.onNodeWithTag("insights-monthly-expense").assertTextEquals("300 €")
         compose.onNodeWithTag("insights-monthly-income").assertTextEquals("0 €")
         capture("eur-insights")
+    }
+
+    @Test fun insightsSwitchesWeeksAndAppliesAnInclusiveCustomPeriod() {
+        fun expense(id: Long, day: Int, amount: Long) = Entry(
+            id, "expense", amount, 1, time = LocalDate.of(2025, 6, day)
+                .atTime(23, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        )
+        val state = fixture.copy(entries = listOf(expense(1, 22, 10000), expense(2, 23, 20000), expense(3, 29, 40000), expense(4, 30, 80000)))
+        compose.setContent { Screen { InsightsScreen(state, YearMonth.of(2025, 6)) } }
+        compose.onNodeWithText("Період").performClick()
+        compose.onNodeWithText("Тиждень").performClick()
+        compose.onNodeWithTag("insights-monthly-expense").assertTextEquals("800 грн")
+        compose.onNodeWithContentDescription("Попередній період").performClick()
+        compose.onNodeWithTag("insights-monthly-expense").assertTextEquals("600 грн")
+        compose.onNodeWithText("23.06.2025 – 29.06.2025").performClick()
+        compose.onNodeWithText("Від · 23.06.2025").performClick()
+        selectJuneDay(22)
+        compose.onNodeWithText("До включно · 29.06.2025").performClick()
+        selectJuneDay(23)
+        compose.onNodeWithText("Застосувати").performClick()
+        compose.onNodeWithTag("insights-monthly-expense").assertTextEquals("300 грн")
+        compose.onNodeWithText("22.06.2025 – 23.06.2025").assertExists()
+    }
+
+    private fun selectJuneDay(day: Int) {
+        compose.runOnIdle {
+            val picker = ShadowDialog.getLatestDialog() as DatePickerDialog
+            picker.datePicker.updateDate(2025, 5, day)
+            picker.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        }
     }
 
     @Test fun settingsExposeBackupActionsAndDisableThemWhileBusy() {

@@ -41,10 +41,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import kotlin.math.max
 
 private val DailyBorder = Color(0xFF26363C)
 private val DailyInk = Color(0xFF10291F)
@@ -294,39 +294,73 @@ internal fun TransactionsScreen(
 }
 
 @Composable
-internal fun InsightsScreen(state: FinanceState, month: YearMonth) {
+internal fun InsightsScreen(state: FinanceState, month: YearMonth, onEdit: ((Entry) -> Unit)? = null) {
+    var preset by rememberSaveable { mutableStateOf(AnalyticsPreset.MONTH) }
+    var anchorDay by rememberSaveable {
+        mutableLongStateOf((if (month == YearMonth.now()) LocalDate.now() else month.atEndOfMonth()).toEpochDay())
+    }
+    var customFrom by rememberSaveable { mutableLongStateOf(month.atDay(1).toEpochDay()) }
+    var customThrough by rememberSaveable { mutableLongStateOf(month.atEndOfMonth().toEpochDay()) }
+    var showDates by rememberSaveable { mutableStateOf(false) }
+    val anchor = LocalDate.ofEpochDay(anchorDay)
+    val period = if (preset == AnalyticsPreset.CUSTOM) {
+        AnalyticsPeriod(LocalDate.ofEpochDay(customFrom), LocalDate.ofEpochDay(customThrough))
+    } else preset.period(anchor)
     var accountId by rememberSaveable { mutableStateOf<Long?>(null) }
     val activeAccount = accountId?.takeIf { id -> state.accounts.any { it.id == id } }
+    var expenseCategory by rememberSaveable { mutableStateOf<Long?>(null) }
     var reportCurrency by rememberSaveable { mutableStateOf(state.currencies().first()) }
     val currency = state.accounts.find { it.id == activeAccount }?.currency
         ?: reportCurrency.takeIf { it in state.currencies() } ?: state.currencies().first()
-    val currencyEntries = state.entriesInCurrency(currency)
-    val scoped = currencyEntries.filter { activeAccount == null || it.accountId == activeAccount }
-    val selected = scoped.filter { it.inMonth(month) }
-    val totals = monthlyTotals(currencyEntries, month, accountId = activeAccount)
-    val spending = totals.expense
-    val income = totals.income
+    val zone = ZoneId.systemDefault()
+    val selected = remember(state, currency, activeAccount, period, zone) {
+        period.entries(state.entriesInCurrency(currency), zone)
+            .filter { activeAccount == null || it.accountId == activeAccount }
+    }
+    val expenses = remember(selected) { selected.filter { it.kind == "expense" } }
+    val spending = expenses.sumOf { it.amount }
+    val income = selected.sumOf { if (it.kind == "income") it.amount else 0L }
     val difference = income - spending
-    val groups = selected.filter { it.kind == "expense" }.groupBy { it.categoryId }.map { (id, entries) ->
-        val category = state.categories.find { it.id == id }
-        DailySpendingGroup(category?.name ?: "Без категорії", entries.sumOf { it.amount }, category?.let { Color(it.color) } ?: Muted)
-    }.sortedByDescending { it.amount }
+    val groups = remember(expenses, state.categories) {
+        expenses.groupBy { it.categoryId }.map { (id, entries) ->
+            val category = state.categories.find { it.id == id }
+            DailySpendingGroup(id, category?.name ?: "Без категорії", entries.sumOf { it.amount }, category?.let { Color(it.color) } ?: Muted)
+        }.sortedByDescending { it.amount }
+    }
+    val categoryOptions = listOf(null to "Усі категорії") + groups.map { (it.id ?: 0L) to it.name }
+    val activeCategory = expenseCategory?.takeIf { id -> categoryOptions.any { it.first == id } }
+    val expenseDays = remember(expenses, activeCategory) {
+        expenses.filter { activeCategory == null || (it.categoryId ?: 0L) == activeCategory }
+            .sortedWith(compareByDescending<Entry> { it.time }.thenByDescending { it.id })
+            .groupBy { it.date().toLocalDate() }
+    }
     // Only chart geometry animates. The underlying sums and labels update immediately.
     val chartReveal = remember { Animatable(0f) }
-    LaunchedEffect(month, activeAccount, groups, scoped) {
+    LaunchedEffect(period, currency, activeAccount, groups) {
         chartReveal.snapTo(0f)
         chartReveal.animateTo(1f, animationSpec = tween(240))
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(22.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
-        item {
+        item(key = "analytics-filters") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                DailySelect("Рахунок", activeAccount, listOf(null to "Усі рахунки") + state.accounts.map { it.id to "${it.name} · ${it.currency}" }) { accountId = it }
-                if (activeAccount == null && state.currencies().size > 1) DailySelect("Валюта звіту", currency, state.currencies().map { it to currencyName(it) }) { reportCurrency = it }
+                DailySelect("Період", preset, AnalyticsPreset.entries.map { it to it.label }) { choice ->
+                    if (choice == AnalyticsPreset.CUSTOM) showDates = true
+                    else preset = choice
+                }
+                AnalyticsDateBar(period, preset != AnalyticsPreset.CUSTOM, onStep = {
+                    anchorDay = preset.move(anchor, it).toEpochDay()
+                }, onChooseDates = { showDates = true })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DailySelect("Рахунок", activeAccount, listOf(null to "Усі рахунки") + state.accounts.map { it.id to "${it.name} · ${it.currency}" }, Modifier.weight(1f)) { accountId = it }
+                    if (activeAccount == null && state.currencies().size > 1) {
+                        DailySelect("Валюта звіту", currency, state.currencies().map { it to currencyName(it) }, Modifier.weight(1f)) { reportCurrency = it }
+                    }
+                }
             }
         }
         item {
             DailySurface {
-                Text("Результат місяця", color = Muted, fontSize = 14.sp)
+                Text("Підсумок за період", color = Muted, fontSize = 14.sp)
                 Text((if (difference > 0) "+" else "") + compactMoney(difference, currency), fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = if (difference < 0) Red else Green)
                 HorizontalDivider(color = DailyBorder)
                 DailyMetricPair("Доходи", income, Green, "Витрати", spending, Red, "insights-monthly-income", "insights-monthly-expense", currency)
@@ -337,7 +371,7 @@ internal fun InsightsScreen(state: FinanceState, month: YearMonth) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 DailySectionHeader("Куди йдуть гроші")
                 DailySurface {
-                    if (groups.isEmpty()) DailyEmpty("Ще немає витрат", "Діаграма з’явиться після першої витрати за цей місяць.", Icons.Default.PieChartOutline)
+                    if (groups.isEmpty()) DailyEmpty("Немає витрат за період", "Змініть дати або рахунок.", Icons.Default.PieChartOutline)
                     else {
                         Box(Modifier.fillMaxWidth().height(206.dp), contentAlignment = Alignment.Center) {
                             Canvas(Modifier.size(174.dp).padding(13.dp)) {
@@ -370,35 +404,62 @@ internal fun InsightsScreen(state: FinanceState, month: YearMonth) {
                 }
             }
         }
-        item {
-            val months = (5 downTo 0).map { month.minusMonths(it.toLong()) }
-            val amounts = months.map { m -> monthlyTotals(currencyEntries, m, accountId = activeAccount).expense }
-            val peak = max(1L, amounts.maxOrNull() ?: 0L)
+        if (expenses.isNotEmpty()) item(key = "analytics-trend") {
+            val trend = remember(expenses, period, zone) { expenseTrend(expenses, period, zone) }
+            val peak = trend.maxOf { it.second }.coerceAtLeast(1L)
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                DailySectionHeader("Витрати в динаміці", subtitle = "Останні 6 місяців")
+                DailySectionHeader("Витрати в динаміці")
                 DailySurface {
-                    Row(Modifier.fillMaxWidth().height(156.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
-                        months.forEachIndexed { index, m ->
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
-                                Box(Modifier.fillMaxWidth(.65f).height((amounts[index].toDouble() / peak * 110 * chartReveal.value + 3).dp).clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)).background(if (index == months.lastIndex) Accent else Color(0xFF355248)))
-                                Text(m.format(DateTimeFormatter.ofPattern("LLL", uk)), color = if (index == months.lastIndex) Accent else Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 9.dp))
-                            }
+                    trend.forEach { (bucket, amount) ->
+                        val from = bucket.from.format(analyticsDateFormat)
+                        val through = bucket.through.format(analyticsDateFormat)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (from == through) from else "$from – $through", Modifier.weight(1f), color = Muted, fontSize = 12.sp)
+                            Text(compactMoney(amount, currency), fontSize = 13.sp, textAlign = TextAlign.End)
                         }
-                    }
-                    HorizontalDivider(color = DailyBorder)
-                    months.forEachIndexed { index, m ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(m.format(DateTimeFormatter.ofPattern("LLLL yyyy", uk)), color = Muted, fontSize = 12.sp)
-                            Text(compactMoney(amounts[index], currency), fontSize = 12.sp)
-                        }
+                        LinearProgressIndicator(
+                            progress = { (amount.toDouble() / peak).toFloat() * chartReveal.value },
+                            modifier = Modifier.fillMaxWidth(), color = Accent, trackColor = DailyBorder,
+                            drawStopIndicator = {}
+                        )
                     }
                 }
             }
         }
+        item(key = "analytics-expenses") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DailySectionHeader("Окремі витрати")
+                if (groups.size > 1) {
+                    DailySelect("Категорія витрат", activeCategory, categoryOptions) { expenseCategory = it }
+                }
+            }
+        }
+        if (expenseDays.isEmpty()) item {
+            Text("За вибраний період витрат немає.", color = Muted, fontSize = 13.sp)
+        }
+        expenseDays.forEach { (date, dayExpenses) ->
+            item(key = "analytics-day-$date") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(date.format(analyticsDateFormat), fontWeight = FontWeight.SemiBold)
+                    Text(compactMoney(dayExpenses.sumOf { it.amount }, currency), color = Red)
+                }
+            }
+            items(dayExpenses, key = { it.id }) { entry ->
+                Surface(color = Panel, shape = RoundedCornerShape(18.dp)) {
+                    DailyEntryRow(entry, state, onClick = onEdit?.let { edit -> { edit(entry) } })
+                }
+            }
+        }
+    }
+    if (showDates) AnalyticsDateDialog(period, dismiss = { showDates = false }) {
+        customFrom = it.from.toEpochDay()
+        customThrough = it.through.toEpochDay()
+        preset = AnalyticsPreset.CUSTOM
+        showDates = false
     }
 }
 
-private data class DailySpendingGroup(val name: String, val amount: Long, val color: Color)
+private data class DailySpendingGroup(val id: Long?, val name: String, val amount: Long, val color: Color)
 
 @Composable
 private fun DailySurface(padding: Int = 18, content: @Composable ColumnScope.() -> Unit) {
@@ -456,11 +517,11 @@ private fun DailySecondaryAction(label: String, icon: ImageVector, modifier: Mod
 }
 
 @Composable
-private fun DailyEntryRow(entry: Entry, state: FinanceState, onClick: () -> Unit, onDelete: (() -> Unit)? = null) {
+private fun DailyEntryRow(entry: Entry, state: FinanceState, onClick: (() -> Unit)?, onDelete: (() -> Unit)? = null) {
     val category = state.categories.find { it.id == entry.categoryId }
     val account = state.accounts.find { it.id == entry.accountId }
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(start = 14.dp, end = if (onDelete == null) 14.dp else 2.dp, top = 15.dp, bottom = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(start = 14.dp, end = if (onDelete == null) 14.dp else 2.dp, top = 15.dp, bottom = 15.dp), verticalAlignment = Alignment.CenterVertically) {
         DailyEntryBadge(entry, category)
         Column(Modifier.weight(1f).padding(horizontal = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(when (entry.kind) { "income" -> incomeSourceLabel(entry.incomeSource); "correction" -> "Корекція"; "transfer" -> "Переказ"; else -> category?.name ?: kindName(entry.kind) }, fontWeight = FontWeight.Medium, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -476,7 +537,7 @@ private fun DailyEntryRow(entry: Entry, state: FinanceState, onClick: () -> Unit
         if (onDelete != null) Box {
             IconButton(onClick = { menu = true }, modifier = Modifier.width(34.dp)) { Icon(Icons.Default.MoreVert, "Дії з операцією", Modifier.size(18.dp), tint = Muted) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Редагувати") }, onClick = { menu = false; onClick() })
+                DropdownMenuItem(text = { Text("Редагувати") }, onClick = { menu = false; onClick?.invoke() })
                 DropdownMenuItem(text = { Text("Видалити", color = Red) }, onClick = { menu = false; onDelete() })
             }
         }

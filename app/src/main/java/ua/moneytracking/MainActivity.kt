@@ -225,7 +225,7 @@ internal fun FinanceApp(model: FinanceModel = viewModel()) {
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp), shape = RoundedCornerShape(14.dp)
                 ) { Icon(Icons.Default.Add, null, Modifier.size(19.dp)); Spacer(Modifier.width(5.dp)); Text("Операція", fontSize = 12.sp) }
             }
-            if (tab != 3) PeriodSelector(month) { monthText = it.toString() }
+            if (tab == 0 || tab == 1) PeriodSelector(month) { monthText = it.toString() }
             if (!state.ready) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
             else AnimatedContent(
                 targetState = tab,
@@ -241,7 +241,7 @@ internal fun FinanceApp(model: FinanceModel = viewModel()) {
                     when (screen) {
                         0 -> OverviewScreen(state, month, preferences, onNewEntry = ::newEntry, onHistory = { tab = 1 }, onStart = ::startAccount)
                         1 -> TransactionsScreen(state, month, onEdit = { entryId = it.id; entryOpen = true }, onDelete = ::deleteEntry)
-                        2 -> InsightsScreen(state, month)
+                        2 -> InsightsScreen(state, month, onEdit = { entryId = it.id; entryOpen = true })
                         3 -> SettingsScreen(
                             state, preferences,
                             onPreferencesChange = { preferences = it; savePreferences(context, it) },
